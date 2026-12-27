@@ -1,8 +1,18 @@
 digraph DependencyGraph {
 node [shape=box, style="rounded, filled", width=1.6, fontname="Helvetica", fillcolor=lightblue color=none];
 edge [color=cadetblue, style=dashed, penwidth=2.5];
-"SystemKey(1v1)"node [shape=box, style="rounded, dashed", fillcolor=grey, color=grey]
+"SystemKey(5v1)" -> "SystemKey(6v1)""SystemKey(4v1)" -> "SystemKey(5v1)""SystemKey(1v1)"node [shape=box, style="rounded, dashed", fillcolor=grey, color=grey]
 edge [color=lightblue, style=dashed, penwidth=2, weight=1];
 {rank=same;
-"SystemKey(1v1)"; }
+"SystemKey(5v1)"; }
+{rank=same;
+"SystemKey(4v1)"; }
+{rank=same;
+"SystemKey(1v1)"; "SystemKey(2v1)"; "SystemKey(1v1)" -> "SystemKey(2v1)" [style=invis, weight=0.25]
+"SystemKey(3v1)"; "SystemKey(1v1)" -> "SystemKey(3v1)" [style=invis, weight=0.75]
+"SystemKey(7v1)"; "SystemKey(1v1)" -> "SystemKey(7v1)" [style=invis, weight=0.25]
+}
+{rank=same;
+"SystemKey(6v1)"; }
+"SystemKey(3v1)" -> "SystemKey(4v1)"
 }

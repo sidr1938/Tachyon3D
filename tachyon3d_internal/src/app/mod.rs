@@ -5,11 +5,12 @@ use std::sync::atomic::AtomicU32;
 use std::thread::{JoinHandle, ScopedJoinHandle};
 use fxhash::FxHashMap;
 use tachyon3d_internal::app::plugin::Installation;
+use tachyon3d_internal::systems::variadics::DestructureTuple;
 use crate::{Resource, ResourceHandler};
 pub use crate::app::plugin::{Plugin, RunAsOwned};
 use crate::schedule::executors::Executor;
 use crate::schedule::{Schedule, ScheduleHandler};
-use crate::systems::variadics::Destructure;
+use crate::systems::variadics::{ScheduleBuilder};
 
 pub mod plugin;
 
@@ -37,7 +38,8 @@ impl AppT3D {
         self
     }
     // Not really a full 'ecs' system and not sure if i want to go with an integrated ecs
-    pub fn add_systems<T: 'static, U>(&mut self, schedule: T, systems: impl Destructure<U>) -> &mut Self {
+    // HRTB allows a local lifetime to be created for the borrow so its not tied to app itself
+    pub fn add_systems<T: 'static, U>(&mut self, schedule: T, systems: impl for <'a> DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &mut Self {
         let scheduler = self.schedules.internal.get_mut(&schedule.type_id()).expect("No schedular exists");
         scheduler.add_systems(systems);
         self

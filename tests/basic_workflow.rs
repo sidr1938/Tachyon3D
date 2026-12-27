@@ -117,7 +117,8 @@ mod tests {
             //              ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f).order()),
             //              ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f))).order()
             //)
-        .add_systems(BasicLoop, get_c);
+        //.add_systems(BasicLoop, get_c)
+        ;
 
 
         let dot = app.schedules.get_mut(BasicLoop).unwrap().edges_to_dot();
@@ -127,6 +128,7 @@ mod tests {
         for _ in 0..3 {
             app.schedules.get_mut(BasicLoop).unwrap().run(&mut app.resources);
             //std::thread::sleep(std::time::Duration::from_millis(100));
+            // Waits for all processes to finish (a tick)
             app.full_sync();
         }
         app.full_shutdown();

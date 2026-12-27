@@ -5,7 +5,7 @@ mod tests {
     use std::io;
     use std::io::Write;
     use tachyon3d_internal::app::AppT3D;
-    use tachyon3d_internal::ecs::{ECSPlugin, ECS};
+    use tachyon3d_internal::ecs::{ECSPlugin, World};
     use tachyon3d_internal::schedule::executors::Executor;
     use tachyon3d_internal::schedule::executors::Executor::{MultiThreaded, SingleThreaded};
     use tachyon3d_internal::schedule::executors::multi::MultiThreadedExecutor;
@@ -18,16 +18,24 @@ mod tests {
         //std::thread::sleep(std::time::Duration::from_millis(100));
         println!("Hello, world!");
     }
+    fn hello_2() {
+        //std::thread::sleep(std::time::Duration::from_millis(100));
+        println!("Hello, 2!");
+    }
     #[test]
     fn test() {
-        AppT3D::new()
+        let mut app = AppT3D::new();
             // INP
-            .install(ECSPlugin)
+            app.install(ECSPlugin)
             // USABLE - UNSTABLE - UNOPTIMIZED
             .install(WorkgroupPlugin)
             .add_workgroup(ComputeTP, Strategy::WorkSteal, 7)
             .add_schedule(Update, Executor::MultiThreaded(MultiThreadedExecutor::new(ComputeTP)))
-            .add_systems(Update, hello_world)
+            .add_systems(Update, (hello_world, hello_world, (hello_2, (hello_world, hello_world, hello_2).order()).order(), hello_world));
+
+        let dot = app.schedules.get(Update).unwrap().edges_to_dot();
+        std::fs::write("graph.dot", dot).unwrap();
+        app
             .run(Update)
             .full_shutdown();
     }
@@ -104,7 +112,7 @@ mod tachyon3d_load_test {
                     system_read_1,
                     system_read_2,
                     (system_write_1,
-                    system_write_2,).order()
+                    system_write_2,)
                 ),
             );
         let start = std::time::Instant::now();

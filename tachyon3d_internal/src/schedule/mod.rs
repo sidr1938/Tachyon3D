@@ -9,7 +9,7 @@ use crate::schedule::executors::Executor;
 
 use crate::schedule::graph::{DependencyGraph, SystemKey};
 use crate::systems::entry::SystemEntry;
-use crate::systems::variadics::Destructure;
+use crate::systems::variadics::{DestructureTuple, ScheduleBuilder};
 
 
 pub mod graph;
@@ -66,14 +66,38 @@ impl Schedule {
             entry.cache = Some(data);
         }
     }
-    pub fn add_systems<U>(&mut self, systems: impl Destructure<U>) -> &mut Self {
-        let mut current_trigger = self.dep_graph.root;
-        let mut curr = Vec::new();
+    pub fn add_systems<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &mut Self {
+        let current_trigger_node = self.dep_graph.root;
+        // So other nodes can attach to an already existing root node if there is one
+        let mut current_rank = Vec::new();
         if let Some(current_trig) = self.dep_graph.root {
-            curr.push(current_trig);
+            current_rank.push(current_trig);
         }
-        systems.destructure(&mut Vec::new(), &mut curr, &mut current_trigger, self);
-        self
+        let mut builder = ScheduleBuilder {
+            last_rank: Vec::new(),
+            current_rank,
+            current_trigger_node,
+            system_keys: Vec::new(),
+            schedule: self,
+        };
+        systems.destructure(&mut builder);
+        builder.schedule
+    }
+    pub fn add_systems_internal<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) {
+        let current_trigger_node = self.dep_graph.root;
+        // So other nodes can attach to an already existing root node if there is one
+        let mut current_rank = Vec::new();
+        if let Some(current_trig) = self.dep_graph.root {
+            current_rank.push(current_trig);
+        }
+
+        systems.destructure(&mut ScheduleBuilder {
+            last_rank: Vec::new(),
+            current_rank,
+            current_trigger_node,
+            system_keys: Vec::new(),
+            schedule: self,
+        });
     }
     pub fn edges_to_dot(&self) -> String {
         let mut dot = String::from("digraph DependencyGraph {\n");

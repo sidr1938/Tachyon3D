@@ -1,16 +1,18 @@
+use crate::systems::variadics::ScheduleBuilder;
 use crate::systems::entry::SendSyncNonNull;
-use crate::systems::variadics::InnerAccess;
+use crate::systems::variadics::{register_node, InnerAccess};
 use crate::systems::variadics::Sequence;
 use std::any::{Any, TypeId};
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicU32;
 use fxhash::{FxHashMap, FxHashSet};
+use tachyon3d_internal::systems::variadics::DestructureTuple;
 use super::SystemKey;
 use crate::schedule::{Schedule};
 use crate::schedule::graph::NodeConnections;
 use crate::systems::entry::SystemEntry;
-use super::Destructure;
-macro_rules! destructure {
+
+macro_rules! destructure_tuple {
     (($_0:ident, $_1:ident, $_2:tt)) => {
         // EoD
     };
@@ -18,15 +20,19 @@ macro_rules! destructure {
     // Avoid reverse later on
     (($_0:ident, $_1:ident, $_2:tt), $(($y:ident, $ym:ident, $n:tt)),*) => {
         // Destructure recursively
-        impl<$($ym,)* $($y: Destructure<$ym>,)*> Destructure<($($ym,)*)> for ($($y,)*) {
-            fn destructure<'a>(self, last_rank: &mut Vec<SystemKey>, current_rank: &'a mut Vec<SystemKey>, current_trigger_node: &'a mut Option<SystemKey>, schedule: &'a mut Schedule) -> (&'a mut Schedule, &'a mut Vec<SystemKey>) {
-                // Turn into a tuple
+        impl<In, Iter, $($ym,)* $($y: DestructureTuple<$ym, In, Iter>,)*> DestructureTuple<($($ym,)*), In, Iter> for ($($y,)*) {
+            fn iterate(&self, entry: &mut Iter) {
+                #[allow(non_snake_case)]
                 let ($($y,)*) = self;
-                $($y.destructure(last_rank, current_rank, current_trigger_node, schedule);)*
-                (schedule, current_rank)
+                $($y.iterate(entry);)*
+            }
+            fn destructure(self, entry: &mut In) {
+                #[allow(non_snake_case)]
+                let ($($y,)*) = self;
+                $($y.destructure(entry);)*
             }
         }
-        destructure!($(($y, $ym, $n)),*);
+        destructure_tuple!($(($y, $ym, $n)),*);
     };
 }
 
@@ -34,8 +40,8 @@ macro_rules! destructure_seq {
     (($_0:ident, $_1:ident, $_2:tt)) => {};
     (($_0:ident, $_1:ident, $_2:tt), $(($y:ident, $ym:ident, $n:tt)),*) => {
         // Destructure recursively
-        impl<$($ym,)* $($y: Destructure<$ym>,)*> Destructure<($($ym,)*)> for Sequence<($($y,)*)> {
-            fn destructure<'a>(self, last_rank: &mut Vec<SystemKey>, current_rank: &'a mut Vec<SystemKey>, current_trigger_node: &'a mut Option<SystemKey>, schedule: &'a mut Schedule) -> (&'a mut Schedule, &'a mut Vec<SystemKey>) {
+        impl<$($ym,)* $($y: for <'a> DestructureTuple<$ym, ScheduleBuilder<'a>, ()>,)*> DestructureTuple<($($ym,)*), ScheduleBuilder<'_>, ()> for Sequence<($($y,)*)> {
+            fn destructure(self, entry: &mut ScheduleBuilder) {
                  let ($($y,)*) = self.0;
                  // ((get_m, get_res, get_f), (get_f, (get_res, get_res).order()).order(), (get_f)).order()
                  // (MARKER6, get_c, (((MARKER5, get_c), get_c, (MARKER4, get_f, MARKER3)).order(), MARKER2)),
@@ -43,27 +49,32 @@ macro_rules! destructure_seq {
                  // eg: MARKER5 wont depend on get_c
                  //    (MARKER1, get_c, get_c),
                  //    (MARKER2, get_c, get_res)
-                 let mut local_last_rank: Vec<SystemKey> = last_rank.clone();
+                 let mut local_last_rank: Vec<SystemKey> = entry.last_rank.clone();
                  let mut local_current_rank: Vec<SystemKey> = vec![];
+                 let mut last_save = std::mem::take(&mut entry.current_rank);
                  // This preserves trigger nodes in the outerscope, eg so that MARKER2 still gets the trigger node
                  // that is MARKER6, and its not erased
-                 let mut old_current_trigger_node = *current_trigger_node;
+                 let mut old_current_trigger_node = entry.current_trigger_node;
+
                  $(
-                    $y.destructure(&mut local_last_rank, &mut local_current_rank, current_trigger_node, schedule);
+                    //$y.destructure(&mut local_last_rank, &mut local_current_rank, entry.current_trigger_node, schedule);
+                    $y.destructure(entry);
                     if old_current_trigger_node.is_none() {
-                      old_current_trigger_node = *current_trigger_node;
+                      old_current_trigger_node = entry.current_trigger_node;
                     }
-                    local_last_rank = std::mem::take(&mut local_current_rank);
+                    // local_last_rank = std::mem::take(&mut entry.current_rank);
+                    entry.last_rank = std::mem::take(&mut entry.current_rank);
                     // So MARKER6 trigger associates with MARKER5 but doesnt make get_c an associate, nor the later parts
-                   *current_trigger_node = None;
+                    entry.current_trigger_node = None;
                  )*
                  // The end of the sequence can connect with later sequences as if it was an associated node to the earlier parallel block
-                 current_rank.extend(local_last_rank);
+                 last_save.extend(entry.last_rank.clone());
+                 entry.current_rank = std::mem::take(&mut last_save);
+                 entry.last_rank = local_last_rank;
                  // Keeps the trigger node from earlier nodes
                  // Eg: (MARKER6, get_c, ((MARKER5, get_c, (MARKER4, get_f, MARKER3)).order(), MARKER2))
                  // MARKER 2 is not forgotten as a trigger node
-                 *current_trigger_node = old_current_trigger_node;
-                (schedule, current_rank)
+                 entry.current_trigger_node = old_current_trigger_node;
             }
         }
         destructure_seq!($(($y, $ym, $n)),*);
@@ -73,16 +84,16 @@ macro_rules! destructure_seq {
 macro_rules! parse_tuple_current_rank {
     ($($y:ident),*) => {
         // Destructure recursively
-        impl<Fn, $($y: Any + InnerAccess),*> Destructure<($($y),*)> for Fn where Fn: FnMut($($y,)*) + 'static, Fn: std::marker::Send, Fn: std::marker::Sync {
+        impl<Fn: FnMut($($y,)*) + 'static + Send + Sync, $($y: Any + InnerAccess),*> DestructureTuple<($($y),*), ScheduleBuilder<'_>, ()> for Fn {
             // Conversion
-            fn destructure<'a>(mut self, last_rank: &mut Vec<SystemKey>, current_rank: &'a mut Vec<SystemKey>, current_trigger_node: &'a mut Option<SystemKey>, schedule: &'a mut Schedule) -> (&'a mut Schedule, &'a mut Vec<SystemKey>) {
+            fn destructure(mut self, entry: &mut ScheduleBuilder) {
                 let mut ptrs = vec![];
                 // These basically send the type
                 $(
                     // OwnershipType is only used to figure if the data is owned mut or const, not used outside this
                     ptrs.push(<$y as InnerAccess>::OWNERSHIP);
                 )*
-                let key = schedule.systems.insert(
+                let key = entry.schedule.systems.insert(
                     SystemEntry {
                         // Get disjoint translates KeyPointers into Box<dyn Any> to pass into the res pointers hashmap
                         label: None,
@@ -98,27 +109,16 @@ macro_rules! parse_tuple_current_rank {
                         thread_safe: true,
                         dependency_gate: AtomicU32::new(0),
                         // Associated nodes and trigger nodes will have the same dependency count
-                        dependency_count: last_rank.len() as u32,
+                        dependency_count: entry.last_rank.len() as u32,
                     }
                 );
-                current_rank.push(key);
-                if let Some(current_trigger_node) = current_trigger_node {
-                    schedule.dep_graph.edges.get_mut(&current_trigger_node).unwrap().associates.push(key);
-                } else {
-                    if schedule.dep_graph.root.is_none() {
-                        schedule.dep_graph.root = Some(key);
-                    }
-                    for i in last_rank.iter() {
-                        schedule.dep_graph.edges.get_mut(i).unwrap().dependents.push(key);
-                    }
-                    *current_trigger_node = Some(key)
-                }
-                schedule.dep_graph.edges.insert(key, NodeConnections::new(vec![], vec![]));
-                (schedule, current_rank)
+                register_node(entry, key);
             }
         }
     };
 }
+
+
 
 macro_rules! ptrs_type_erasure {
     ($_0:tt, $y:ident) => {
@@ -132,7 +132,7 @@ macro_rules! ptrs_type_erasure {
     };
 }
 
-destructure!(
+destructure_tuple!(
     (X, XM, 0),
     (R, RM, 0),
     (Q, QM, 1),(P, PM, 2),(O, OM, 3),(N, NM, 4),(M, MM, 5),
