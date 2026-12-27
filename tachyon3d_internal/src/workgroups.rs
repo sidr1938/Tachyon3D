@@ -10,6 +10,7 @@ use crate::app::{AppT3D};
 use crate::app::plugin::Installation;
 use crossbeam_deque;
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
+#[cfg(feature = "ecs")]
 use crate::ecs::{ECSPlugin};
 
 pub struct Task(pub Box<dyn FnOnce() + Send>);

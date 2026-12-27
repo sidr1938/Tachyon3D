@@ -8,6 +8,11 @@ description = "internal for tachyon3d"
 
 
 
+[features]
+# On while you work on the engine. Games that only need scheduling and resources turn it off.
+default = ["ecs"]
+ecs = []
+
 [dependencies]
 fxhash = "0.2.1"
 corosensei = { version = "0.3.4", optional = true }
