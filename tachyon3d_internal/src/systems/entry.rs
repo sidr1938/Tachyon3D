@@ -1,9 +1,6 @@
-use std::alloc::System;
-use std::any::TypeId;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicU32;
-use crate::resources::access::NonSend;
-use crate::systems::variadics::{OwnershipType};
+use crate::systems::variadics::Access;
 unsafe impl Send for SystemEntry {}
 unsafe impl Sync for SystemEntry {}
 
@@ -22,8 +19,12 @@ impl SendSyncNonNull {
 pub struct SystemEntry {
     pub system: Box<dyn FnMut(&[SendSyncNonNull]) + Send + Sync>,
     pub label: Option<String>,
-    pub ptrs: Vec<(OwnershipType, TypeId)>,
-    pub cache: Option<Vec<SendSyncNonNull>>,
+    /// The function's own name, for error messages
+    pub name: &'static str,
+    /// Everything the system reads or writes. Decides what may run beside it
+    pub access: Vec<Access>,
+    /// Pointers to its resources, in order. Filled in by `Schedule::prepare`
+    pub args: Vec<SendSyncNonNull>,
     pub thread_safe: bool,
     pub dependency_gate: AtomicU32,
     pub dependency_count: u32,

@@ -2,14 +2,14 @@ use std::any::{Any, TypeId};
 use std::collections::HashSet;
 use std::ops::DerefMut;
 use fxhash::FxHashMap;
-use slotmap::{DenseSlotMap, new_key_type};
+use slotmap::DenseSlotMap;
 use crate::{ResourceHandler};
-use crate::resources::fetch::DisjointedAccess;
 use crate::schedule::executors::Executor;
+use crate::schedule::executors::multi::Plan;
 
 use crate::schedule::graph::{DependencyGraph, SystemKey};
-use crate::systems::entry::SystemEntry;
-use crate::systems::variadics::{DestructureTuple, ScheduleBuilder};
+use crate::systems::entry::{SendSyncNonNull, SystemEntry};
+use crate::systems::variadics::{AccessKind, DestructureTuple, ScheduleBuilder};
 
 
 pub mod graph;
@@ -32,6 +32,12 @@ pub struct Schedule {
     pub systems: DenseSlotMap<SystemKey, SystemEntry>,
     pub executor: Option<Executor>,
     pub dep_graph: DependencyGraph,
+    /// Set by `cache_pointers`: look resources up again only when they have changed
+    keep_args: bool,
+    /// The resource version the arguments were looked up at
+    args_from: Option<u64>,
+    /// The graph in the form the multithreaded executor uses. Rebuilt when systems are added
+    plan: Option<Plan>,
 }
 
 impl Schedule {
@@ -43,9 +49,13 @@ impl Schedule {
                 edges: Default::default(),
                 root: None,
             },
+            keep_args: false,
+            args_from: None,
+            plan: None,
         }
     }
     pub fn run(&mut self, resources: &mut ResourceHandler) {
+        self.prepare(resources);
         let mut exec = self.executor.take();
         match exec.as_mut().expect("SCHEDULE: Called run on schedule with no executor") {
             Executor::SingleThreaded(single_threaded_executor) => {
@@ -59,14 +69,38 @@ impl Schedule {
             },
         }
         self.executor = exec;
-    }
-    pub fn cache_pointers(&mut self, resources: &mut ResourceHandler) {
-        for (key, entry) in self.systems.iter_mut() {
-            let data = resources.internal.fetch_args_unchecked(&entry.ptrs);
-            entry.cache = Some(data);
+        // Spawns and despawns asked for by the systems happen now that nobody is looking
+        #[cfg(feature = "ecs")]
+        if let Some(world) = resources.get_mut::<crate::ecs::World>() {
+            world.apply();
         }
     }
+    /// Point every system at its resources
+    pub fn prepare(&mut self, resources: &mut ResourceHandler) {
+        if self.keep_args && self.args_from == Some(resources.version()) {
+            return;
+        }
+        // One pointer per resource, shared by all the systems that use it
+        let mut found: FxHashMap<TypeId, SendSyncNonNull> = FxHashMap::default();
+        for (_, entry) in self.systems.iter_mut() {
+            entry.args.clear();
+            for access in entry.access.iter().filter(|a| a.kind == AccessKind::Resource) {
+                let pointer = *found.entry(access.id).or_insert_with(|| resources.pointer(&access.id).unwrap_or_else(
+                    || panic!("system `{}` needs the resource `{}`, but nobody added it", entry.name, access.name)
+                ));
+                entry.args.push(pointer);
+            }
+        }
+        self.args_from = Some(resources.version());
+    }
+    /// From now on, look resources up only when one has been added or replaced
+    pub fn cache_pointers(&mut self, _resources: &mut ResourceHandler) {
+        self.keep_args = true;
+        self.args_from = None;
+    }
     pub fn add_systems<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &mut Self {
+        self.args_from = None;
+        self.plan = None;
         let current_trigger_node = self.dep_graph.root;
         // So other nodes can attach to an already existing root node if there is one
         let mut current_rank = Vec::new();
@@ -84,20 +118,7 @@ impl Schedule {
         builder.schedule
     }
     pub fn add_systems_internal<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) {
-        let current_trigger_node = self.dep_graph.root;
-        // So other nodes can attach to an already existing root node if there is one
-        let mut current_rank = Vec::new();
-        if let Some(current_trig) = self.dep_graph.root {
-            current_rank.push(current_trig);
-        }
-
-        systems.destructure(&mut ScheduleBuilder {
-            last_rank: Vec::new(),
-            current_rank,
-            current_trigger_node,
-            system_keys: Vec::new(),
-            schedule: self,
-        });
+        self.add_systems(systems);
     }
     pub fn edges_to_dot(&self) -> String {
         let mut dot = String::from("digraph DependencyGraph {\n");

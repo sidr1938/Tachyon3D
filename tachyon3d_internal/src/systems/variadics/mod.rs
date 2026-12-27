@@ -2,9 +2,7 @@
 pub mod macros;
 
 use std::any::{Any, TypeId};
-use std::ptr::NonNull;
 use std::sync::atomic::AtomicU32;
-use fxhash::{FxHashMap, FxHashSet};
 use crate::resources::access::Unwrap;
 use crate::schedule::{Schedule};
 use crate::schedule::graph::{NodeConnections, SystemKey};
@@ -40,8 +38,9 @@ impl<F: FnMut() + 'static + Send + Sync> DestructureTuple<(), ScheduleBuilder<'_
                     self();
                 }
             ),
-            ptrs: Vec::new(),
-            cache: None,
+            name: std::any::type_name::<F>(),
+            access: Vec::new(),
+            args: Vec::new(),
             thread_safe: true,
             dependency_gate: AtomicU32::new(0),
             // Associated nodes and trigger nodes will have the same dependency count
@@ -77,36 +76,82 @@ impl<'a, A, B: DestructureTuple<A, ScheduleBuilder<'a>, ()>> SystemMethods<A> fo
 }
 
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum OwnershipType {
     Ref,
     Mut,
+    /// Uses some of what is inside, and lists which parts separately. This is how several queries
+    /// share the `World`
+    Part,
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum AccessKind {
+    Resource,
+    Component,
+}
+
+/// One thing a system uses, and how
+#[derive(Copy, Clone, Debug)]
+pub struct Access {
+    pub ownership: OwnershipType,
+    pub kind: AccessKind,
+    pub id: TypeId,
+    pub name: &'static str,
+}
+
+impl Access {
+    pub fn new<T: Any>(kind: AccessKind, ownership: OwnershipType) -> Self {
+        Access { ownership, kind, id: TypeId::of::<T>(), name: std::any::type_name::<T>() }
+    }
+    /// Can't both be held at once
+    pub fn clashes(&self, other: &Access) -> bool {
+        use OwnershipType::{Part, Ref};
+        self.id == other.id && self.kind == other.kind
+            && !matches!((self.ownership, other.ownership), (Ref, Ref) | (Part, Part))
+    }
+}
+
+/// Stops anything that would hold two references to the same data, one of them mutable
+pub(crate) fn check_access(access: &[Access], name: &str) {
+    for (i, a) in access.iter().enumerate() {
+        if access[..i].iter().any(|b| a.clashes(b)) {
+            panic!("`{name}` uses `{}` twice, and at least one of them is mutable", a.name);
+        }
+    }
+}
+
+// What a system may have as an argument
 pub trait InnerAccess {
-    const OWNERSHIP: (OwnershipType, TypeId);
-    fn fetch_data(pointer: NonNull<u8>) -> Self;
+    /// Add everything this argument touches
+    fn access(list: &mut Vec<Access>);
+    /// Take one pointer for each `AccessKind::Resource` listed above, in the same order
+    ///
+    /// # Safety
+    /// They must point to those resources, and nothing that clashes may be in use meanwhile
+    unsafe fn fetch_data(pointers: &mut std::slice::Iter<'_, SendSyncNonNull>) -> Self;
 }
 
 // Runtime function
-impl<T: Any + Unwrap + 'static > InnerAccess for &T {
-    const OWNERSHIP: (OwnershipType, TypeId) = (OwnershipType::Ref, TypeId::of::<T::INNER>());
+impl<T: Any + Unwrap + 'static> InnerAccess for &T {
+    fn access(list: &mut Vec<Access>) {
+        list.push(Access::new::<T::INNER>(AccessKind::Resource, OwnershipType::Ref));
+    }
     // Called alot of times, best to inline this
     #[inline(always)]
-    fn fetch_data(pointer: NonNull<u8>) -> Self {
-        unsafe { return &*(pointer.as_ptr() as *const T) }
+    unsafe fn fetch_data(pointers: &mut std::slice::Iter<'_, SendSyncNonNull>) -> Self {
+        unsafe { pointers.next().expect("Missing argument").non_null.cast::<T>().as_ref() }
     }
 }
 
 // Runtime function
 impl<T: Any + Unwrap + 'static> InnerAccess for &mut T {
-    const OWNERSHIP: (OwnershipType, TypeId) = (OwnershipType::Mut, TypeId::of::<T::INNER>());
+    fn access(list: &mut Vec<Access>) {
+        list.push(Access::new::<T::INNER>(AccessKind::Resource, OwnershipType::Mut));
+    }
     // Same here
     #[inline(always)]
-    fn fetch_data(pointer: NonNull<u8>) -> Self {
-        unsafe { &mut *(pointer.as_ptr() as *mut T) }
+    unsafe fn fetch_data(pointers: &mut std::slice::Iter<'_, SendSyncNonNull>) -> Self {
+        unsafe { pointers.next().expect("Missing argument").non_null.cast::<T>().as_mut() }
     }
 }
-
-
-
-

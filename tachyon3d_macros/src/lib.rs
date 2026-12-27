@@ -9,30 +9,27 @@ use proc_macro::{TokenStream, TokenTree};
 // Simple case
 #[proc_macro_derive(Resource)]
 pub fn derive_resource(input: TokenStream) -> TokenStream {
-    const MAX_SEARCH: u8 = 4;
+    mark(input, "::tachyon3d_internal::Resource")
+}
 
-    let mut tokens = input.into_iter();
-    let mut index = 0;
-    loop {
-        index +=1;
-        let current = tokens.next().unwrap();
-        if let TokenTree::Ident(ident) = current  {
-            if ident.to_string() == "struct" {
-                break;
-            }
-        }
-        if index == MAX_SEARCH {
-            return TokenStream::new();
+#[proc_macro_derive(Component)]
+pub fn derive_component(input: TokenStream) -> TokenStream {
+    mark(input, "::tachyon3d_internal::ecs::Component")
+}
+
+// Write `impl TRAIT for NAME {}`. The gets-the-path-to-the-trait part is up to the caller
+fn mark(input: TokenStream, path: &str) -> TokenStream {
+    // Doc comments, attributes and `pub` come first, however many there are
+    let mut tokens = input.into_iter().skip_while(|t| {
+        !matches!(t, TokenTree::Ident(i) if matches!(i.to_string().as_str(), "struct" | "enum"))
+    }).skip(1);
+    let Some(TokenTree::Ident(name)) = tokens.next() else {
+        return "compile_error!(\"only structs and enums can derive this\");".parse().unwrap();
+    };
+    if let Some(TokenTree::Punct(p)) = tokens.next() {
+        if p.as_char() == '<' {
+            return format!("compile_error!(\"`{name}` is generic: write `impl<T> {path} for {name}<T> {{}}` by hand\");").parse().unwrap();
         }
     }
-
-    match tokens.next().unwrap() {
-        TokenTree::Ident(ident) => {
-            format!(
-                // ::tachyon3d_internal::___ gets the path to the trait
-                "impl ::tachyon3d_internal::Resource for {} {{}}", ident.to_string()
-            ).parse().unwrap()
-        },
-        _ => TokenStream::new(),
-    }
+    format!("impl {path} for {name} {{}}").parse().unwrap()
 }

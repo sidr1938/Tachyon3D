@@ -1,18 +1,20 @@
-use std::ptr::addr_eq;
 use std::sync::atomic::{AtomicU32, Ordering};
 use crate::{ResourceHandler};
-use crate::resources::fetch::DisjointedAccess;
 use crate::schedule::Schedule;
 
 pub struct SingleThreadedExecutor;
 impl SingleThreadedExecutor {
-    pub fn execute(&mut self, schedule: &mut Schedule, resources: &mut ResourceHandler) {
+    pub fn execute(&mut self, schedule: &mut Schedule, _resources: &mut ResourceHandler) {
         // To run our scheduler we need an executor,
         // typically you would want a multithreaded executor, but
         // for demonstration purposes we will go for a single thread
         // An executor can be made in anyway
         // but a basic one would start off with a queue
         let mut queue = vec![];
+        // A system that panicked last time may have left a count half way
+        for (_, entry) in schedule.systems.iter_mut() {
+            *entry.dependency_gate.get_mut() = 0;
+        }
         // The dependency graph builder provides you with a slotmap,
         // directed acyclic graph, and a single root to start from
         // The algorithm batches parallel blocks, with a trigger node having associated nodes
@@ -45,18 +47,9 @@ impl SingleThreadedExecutor {
             //     dbg![&key];
             // }
             // Deref it mutably so it can modify the state of our application
-            // We already built a cache, however if we want to add schedule and dont want to build a cache
-            // for those we need to add this branch to check for those that dont have a cache installed yet
-            if let Some(cache) = sys.cache.as_ref() {
-                (sys.system)(cache);
-            } else {
-                // Added a cache builder that pre-runs this code, so we can avoid this entirely
-                // the cache works well if that resource isnt deleted or replaced, which is like 80% of cases
-                // if not, you have to rebuild the entire cache, later on ill improve this to only rebuild whats needed
-                // that way caches only have to be rebuilt for schedule that have a resource that changed
-                let data = resources.internal.fetch_args_unchecked(&sys.ptrs);
-                (sys.system)(&data);
-            }
+            // Schedule::prepare already looked up what it needs, or kept it from last time if
+            // cache_inputs was called and no resource has changed since
+            (sys.system)(&sys.args);
             // Will review over this being a vector of default keys since this section is sort of
             // connected to the old algorithm, but technically there should only be one dependent pointer
             // at all times due to the new batching system

@@ -28,9 +28,7 @@ impl AppT3D {
             schedules: ScheduleHandler {
                 internal: FxHashMap::default(),
             },
-            resources: ResourceHandler {
-                internal: FxHashMap::default(),
-            },
+            resources: ResourceHandler::new(),
         }
     }
     pub fn run<T: 'static>(&mut self, label: T) -> &mut Self {
@@ -63,7 +61,7 @@ impl AppT3D {
     }
     // Convenience method
     pub fn add_resource<T: Any + Send + Sync>(&mut self, resource: T) -> &mut Self {
-        self.resources.internal.insert(TypeId::of::<T>(), Box::new(resource));
+        self.resources.insert(resource);
         self
     }
     // Kind of a convenience method

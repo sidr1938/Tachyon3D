@@ -7,15 +7,14 @@
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::ptr::null_mut;
+use std::ptr::null;
 use std::sync::{Arc, Condvar, Mutex};
-use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
+use fxhash::FxHashMap;
 use crate::ResourceHandler;
-use crate::resources::fetch::DisjointedAccess;
 use crate::schedule::Schedule;
 use crate::schedule::graph::SystemKey;
-use crate::systems::variadics::OwnershipType;
+use crate::systems::entry::SendSyncNonNull;
 
 pub struct MultiThreadedExecutor {
     shared: Arc<Shared>,
@@ -28,17 +27,53 @@ struct Shared {
     changed: Condvar,
 }
 
+/// What each system waits for and what it can't run beside, by its place in the schedule. Worked
+/// out once, so starting a system costs a few comparisons.
+pub(crate) struct Plan {
+    nodes: Vec<Node>,
+    root: usize,
+}
+
+struct Node {
+    dependents: Vec<usize>,
+    associates: Vec<usize>,
+    clashes: Vec<usize>,
+    waits_for: u32,
+}
+
+impl Plan {
+    fn new(schedule: &Schedule) -> Option<Plan> {
+        let place: FxHashMap<SystemKey, usize> = schedule.systems.keys().enumerate().map(|(i, k)| (k, i)).collect();
+        let places = |keys: &[SystemKey]| keys.iter().map(|k| place[k]).collect();
+        let nodes = schedule.systems.iter().map(|(key, entry)| {
+            let edges = &schedule.dep_graph.edges[&key];
+            Node {
+                dependents: places(&edges.dependents),
+                associates: places(&edges.associates),
+                clashes: schedule.systems.values().enumerate()
+                    .filter(|(_, other)| entry.access.iter().any(|a| other.access.iter().any(|b| a.clashes(b))))
+                    .map(|(i, _)| i).collect(),
+                waits_for: entry.dependency_count,
+            }
+        }).collect();
+        Some(Plan { nodes, root: place[&schedule.dep_graph.root?] })
+    }
+}
+
 /// One pass over a schedule. The pointers are only used while `execute` is waiting for `left` to
 /// reach zero, and each system is held by one thread at a time.
 struct Run {
-    schedule: *mut Schedule,
-    resources: *mut ResourceHandler,
-    ready: Vec<SystemKey>,
-    running: Vec<SystemKey>,
+    plan: *const Plan,
+    systems: Vec<(*mut System, *const Vec<SendSyncNonNull>)>,
+    /// How many of the systems each one waits for are done.
+    gates: Vec<u32>,
+    ready: Vec<usize>,
+    running: Vec<usize>,
     left: usize,
     panic: Option<Box<dyn Any + Send>>,
     shutdown: bool,
 }
+type System = Box<dyn FnMut(&[SendSyncNonNull]) + Send + Sync>;
 unsafe impl Send for Run {}
 
 impl MultiThreadedExecutor {
@@ -52,7 +87,7 @@ impl MultiThreadedExecutor {
     pub fn with_threads(threads: usize) -> Self {
         let shared = Arc::new(Shared {
             run: Mutex::new(Run {
-                schedule: null_mut(), resources: null_mut(), ready: vec![], running: vec![], left: 0, panic: None, shutdown: false,
+                plan: null(), systems: vec![], gates: vec![], ready: vec![], running: vec![], left: 0, panic: None, shutdown: false,
             }),
             changed: Condvar::new(),
         });
@@ -63,17 +98,21 @@ impl MultiThreadedExecutor {
         MultiThreadedExecutor { shared, threads }
     }
 
-    pub fn execute(&mut self, schedule: &mut Schedule, resources: &mut ResourceHandler) {
-        let Some(root) = schedule.dep_graph.root else { return };
-        for (_, entry) in schedule.systems.iter_mut() {
-            *entry.dependency_gate.get_mut() = 0;
+    pub fn execute(&mut self, schedule: &mut Schedule, _resources: &mut ResourceHandler) {
+        if schedule.plan.as_ref().is_none_or(|p| p.nodes.len() != schedule.systems.len()) {
+            schedule.plan = Plan::new(schedule);
         }
+        let Schedule { plan: Some(plan), systems, .. } = schedule else { return };
         {
             let mut run = self.shared.run.lock().unwrap();
-            run.left = schedule.systems.len();
-            run.schedule = schedule;
-            run.resources = resources;
-            run.unlock(root);
+            run.left = systems.len();
+            run.plan = plan;
+            run.gates.clear();
+            run.gates.resize(systems.len(), 0);
+            run.systems.clear();
+            run.systems.extend(systems.values_mut().map(|e| (&raw mut e.system, &raw const e.args)));
+            run.ready.clear();
+            run.unlock(plan.root);
         }
         self.shared.changed.notify_all();
         work(&self.shared, true);
@@ -95,33 +134,32 @@ impl Drop for MultiThreadedExecutor {
 }
 
 impl Run {
+    fn node(&self, i: usize) -> &'static Node {
+        // Only called during a pass, when `execute` keeps the plan borrowed
+        unsafe { &(&*self.plan).nodes[i] }
+    }
+
     /// A trigger node and everything beside it may start.
-    fn unlock(&mut self, node: SystemKey) {
-        let beside = unsafe { &(&(*self.schedule).dep_graph.edges)[&node].associates };
-        self.ready.extend(beside.iter().rev());
-        self.ready.push(node);
+    fn unlock(&mut self, i: usize) {
+        self.ready.extend(self.node(i).associates.iter().rev());
+        self.ready.push(i);
     }
 
     /// Take a ready system that shares nothing it would fight over with the running ones.
-    fn take(&mut self) -> Option<SystemKey> {
-        let systems = unsafe { &(*self.schedule).systems };
-        let clash = |a: SystemKey, b: SystemKey| systems[a].ptrs.iter().any(|(own, id)| systems[b].ptrs.iter().any(|(other, same)| {
-            id == same && (matches!(own, OwnershipType::Mut) || matches!(other, OwnershipType::Mut))
-        }));
-        let at = self.ready.iter().rposition(|&r| !self.running.iter().any(|&busy| clash(r, busy)))?;
-        let key = self.ready.remove(at);
-        self.running.push(key);
-        Some(key)
+    fn take(&mut self) -> Option<usize> {
+        let at = self.ready.iter().rposition(|&r| !self.running.iter().any(|busy| self.node(r).clashes.contains(busy)))?;
+        let i = self.ready.remove(at);
+        self.running.push(i);
+        Some(i)
     }
 
-    fn done(&mut self, key: SystemKey) {
-        self.running.retain(|k| *k != key);
+    fn done(&mut self, i: usize) {
+        self.running.retain(|k| *k != i);
         self.left -= 1;
-        let schedule = self.schedule;
-        for next in unsafe { &(&(*schedule).dep_graph.edges)[&key].dependents } {
-            let entry = unsafe { &(&(*schedule).systems)[*next] };
-            if entry.dependency_gate.fetch_add(1, Ordering::Relaxed) + 1 == entry.dependency_count {
-                self.unlock(*next);
+        for &next in &self.node(i).dependents {
+            self.gates[next] += 1;
+            if self.gates[next] == self.node(next).waits_for {
+                self.unlock(next);
             }
         }
         // A system that nothing leads to can never start. Don't wait for it.
@@ -138,24 +176,19 @@ fn work(shared: &Shared, caller: bool) {
         if run.shutdown || (caller && run.left == 0) {
             return;
         }
-        let Some(key) = (if run.left > 0 { run.take() } else { None }) else {
+        let Some(i) = (if run.left > 0 { run.take() } else { None }) else {
             run = shared.changed.wait(run).unwrap();
             continue;
         };
-        let entry = unsafe { (&mut (*run.schedule).systems).get_mut(key).unwrap() };
-        let args = match &entry.cache {
-            Some(cache) => cache.clone(),
-            None => unsafe { (&mut (*run.resources).internal).fetch_args_unchecked(&entry.ptrs) },
-        };
-        // Only the function itself is borrowed while it runs; the rest stays readable.
-        let system = &raw mut entry.system;
+        let (system, args) = run.systems[i];
         drop(run);
-        let result = catch_unwind(AssertUnwindSafe(|| unsafe { (*system)(&args) }));
+        // Nobody else has this system until `done`, and nothing running clashes with it
+        let result = catch_unwind(AssertUnwindSafe(|| unsafe { (*system)(&*args) }));
         run = shared.run.lock().unwrap();
         if let Err(panic) = result {
             run.panic.get_or_insert(panic);
         }
-        run.done(key);
+        run.done(i);
         shared.changed.notify_all();
     }
 }
@@ -163,7 +196,7 @@ fn work(shared: &Shared, caller: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use crate::{Resource, app::AppT3D, schedule::executors::Executor, systems::variadics::SystemMethods};
 
     struct Tick;
@@ -189,8 +222,9 @@ mod tests {
         }
         let mut app = app(6);
         app.add_systems(Tick, (add, add, add, add, add, add, add, add));
-        for _ in 0..5000 { app.run(Tick); }
-        assert_eq!(app.resources.get::<Counter>().unwrap().0, 40_000);
+        let runs = if cfg!(miri) { 30 } else { 5000 };
+        for _ in 0..runs { app.run(Tick); }
+        assert_eq!(app.resources.get::<Counter>().unwrap().0, runs * 8);
     }
 
     #[test]
@@ -213,7 +247,8 @@ mod tests {
         static MOST: AtomicUsize = AtomicUsize::new(0);
         fn slow(_: &Counter) {
             MOST.fetch_max(NOW.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            let start = std::time::Instant::now();
+            while start.elapsed().as_secs() < 20 && MOST.load(Ordering::SeqCst) < 3 { std::thread::yield_now(); }
             NOW.fetch_sub(1, Ordering::SeqCst);
         }
         let mut app = app(4);
@@ -227,5 +262,34 @@ mod tests {
         let mut app = app(3);
         app.add_systems(Tick, (|| panic!("oops"), || {}));
         assert!(catch_unwind(AssertUnwindSafe(|| { app.run(Tick); })).is_err());
+    }
+
+    /// Replacing a resource after `cache_inputs` must not leave systems with the old one.
+    #[test]
+    fn cached_inputs_follow_a_replaced_resource() {
+        for threaded in [false, true] {
+            let mut app = app(3);
+            if !threaded { app.add_schedule(Tick, Executor::SingleThreaded(crate::schedule::executors::single::SingleThreadedExecutor)); }
+            app.cache_inputs(Tick).add_systems(Tick, |c: &mut Counter| c.0 += 1);
+            app.run(Tick).run(Tick);
+            assert_eq!(app.resources.get::<Counter>().unwrap().0, 2);
+            app.add_resource(Counter(100));
+            app.run(Tick);
+            assert_eq!(app.resources.get::<Counter>().unwrap().0, 101);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "Counter` twice")]
+    fn one_system_cannot_hold_a_resource_twice() {
+        app(1).add_systems(Tick, |_: &mut Counter, _: &Counter| {});
+    }
+
+    #[test]
+    #[should_panic(expected = "but nobody added it")]
+    fn a_missing_resource_is_named() {
+        struct Lost;
+        impl Resource for Lost {}
+        app(1).add_systems(Tick, |_: &Lost| {}).run(Tick);
     }
 }

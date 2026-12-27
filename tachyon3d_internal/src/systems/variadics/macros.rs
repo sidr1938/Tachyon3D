@@ -1,15 +1,10 @@
 use crate::systems::variadics::ScheduleBuilder;
 use crate::systems::entry::SendSyncNonNull;
-use crate::systems::variadics::{register_node, InnerAccess};
+use crate::systems::variadics::{check_access, register_node, InnerAccess};
 use crate::systems::variadics::Sequence;
-use std::any::{Any, TypeId};
-use std::ptr::NonNull;
 use std::sync::atomic::AtomicU32;
-use fxhash::{FxHashMap, FxHashSet};
 use tachyon3d_internal::systems::variadics::DestructureTuple;
-use super::SystemKey;
-use crate::schedule::{Schedule};
-use crate::schedule::graph::NodeConnections;
+use crate::schedule::graph::SystemKey;
 use crate::systems::entry::SystemEntry;
 
 macro_rules! destructure_tuple {
@@ -84,27 +79,26 @@ macro_rules! destructure_seq {
 macro_rules! parse_tuple_current_rank {
     ($($y:ident),*) => {
         // Destructure recursively
-        impl<Fn: FnMut($($y,)*) + 'static + Send + Sync, $($y: Any + InnerAccess),*> DestructureTuple<($($y),*), ScheduleBuilder<'_>, ()> for Fn {
+        impl<Fn: FnMut($($y,)*) + 'static + Send + Sync, $($y: InnerAccess),*> DestructureTuple<($($y),*), ScheduleBuilder<'_>, ()> for Fn {
             // Conversion
             fn destructure(mut self, entry: &mut ScheduleBuilder) {
-                let mut ptrs = vec![];
+                let name = std::any::type_name::<Fn>();
+                let mut access = vec![];
                 // These basically send the type
-                $(
-                    // OwnershipType is only used to figure if the data is owned mut or const, not used outside this
-                    ptrs.push(<$y as InnerAccess>::OWNERSHIP);
-                )*
+                $(<$y as InnerAccess>::access(&mut access);)*
+                check_access(&access, name);
                 let key = entry.schedule.systems.insert(
                     SystemEntry {
-                        // Get disjoint translates KeyPointers into Box<dyn Any> to pass into the res pointers hashmap
                         label: None,
-                        system: Box::new(move | mut pointers: &[SendSyncNonNull] | {
-                            let mut arg = pointers.iter().copied();
-                            self(
-                                $(<$y as InnerAccess>::fetch_data(arg.next().expect("Missing Arguement").non_null)),*
-                            );
+                        name,
+                        system: Box::new(move |pointers: &[SendSyncNonNull]| {
+                            let mut arg = pointers.iter();
+                            // The executor passes one pointer per resource listed in `access`, and
+                            // never runs systems that clash at the same time
+                            self($(unsafe { <$y as InnerAccess>::fetch_data(&mut arg) }),*);
                         }),
-                        ptrs,
-                        cache: None,
+                        access,
+                        args: Vec::new(),
                         // Unused right now
                         thread_safe: true,
                         dependency_gate: AtomicU32::new(0),
