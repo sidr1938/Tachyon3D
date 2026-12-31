@@ -4,14 +4,15 @@ mod tests {
     use std::any::Any;
     use std::io;
     use std::io::Write;
-    use tachyon3d_internal::app::AppT3D;
+    use tachyon3d_internal::app::{AppT3D, Plugin};
+    use tachyon3d_internal::app::plugin::AppPluginAccess;
     use tachyon3d_internal::ecs::{ECSPlugin, World};
     use tachyon3d_internal::schedule::executors::Executor;
     use tachyon3d_internal::schedule::executors::Executor::{MultiThreaded, SingleThreaded};
     use tachyon3d_internal::schedule::executors::multi::MultiThreadedExecutor;
     use tachyon3d_internal::schedule::executors::single::SingleThreadedExecutor;
     use tachyon3d_internal::systems::variadics::SystemMethods;
-    use tachyon3d_internal::workgroups::{Extensions, Strategy, Workgroup, WorkgroupHandler, WorkgroupPlugin};
+    use tachyon3d_internal::workgroups::{Extensions, Strategy, Workgroup, WorkgroupHandler, WorkgroupsT3D};
     struct ComputeTP;
     struct Update;
     fn hello_world() {
@@ -22,14 +23,28 @@ mod tests {
         //std::thread::sleep(std::time::Duration::from_millis(100));
         println!("Hello, 2!");
     }
+    struct Test {
+
+    }
+    impl Plugin for Test {
+        fn build(self, app: &mut AppPluginAccess)
+        where
+            Self: Sized,
+        {
+
+            println!("Hello")
+        }
+    }
     #[test]
     fn test() {
         let mut app = AppT3D::new();
             // INP
             app.install(ECSPlugin)
             // USABLE - UNSTABLE - UNOPTIMIZED
-            .install(WorkgroupPlugin)
+            .install(WorkgroupsT3D)
+                .add_plugins(Test {})
             .add_workgroup(ComputeTP, Strategy::WorkSteal, 7)
+                // Attaching the executor to the scheduler using the compute taskpool
             .add_schedule(Update, Executor::MultiThreaded(MultiThreadedExecutor::new(ComputeTP)))
             .add_systems(Update, (hello_world, hello_world, (hello_2, (hello_world, hello_world, hello_2).order()).order(), hello_world));
 
@@ -45,6 +60,10 @@ mod tests {
 pub struct ReadResource {
     pub multipliers: Vec<f32>,
 }
+
+pub struct Message {
+    pub message: &'static str
+}
 #[derive(Resource)]
 pub struct WriteResource {
     pub positions: Vec<f32>,
@@ -53,6 +72,7 @@ mod tachyon3d_load_test {
     use super::*;
     use tachyon3d::*;
     use tachyon3d_internal::app::AppT3D;
+    use tachyon3d_internal::event_queue::{EventRX, EventTX};
     use tachyon3d_internal::schedule::executors::Executor;
     use tachyon3d_internal::schedule::executors::multi::MultiThreadedExecutor;
     use tachyon3d_internal::schedule::executors::single::SingleThreadedExecutor;
@@ -87,6 +107,13 @@ mod tachyon3d_load_test {
         }
     }
 
+    fn event_transmit_test(event_tx: EventTX<Message>) {
+
+    }
+    fn event_receive_test(event_rx: EventRX<Message>) {
+
+    }
+
     #[test]
     fn benchmark_tachyon3d() {
         let element_count = 1_000_000;
@@ -105,16 +132,15 @@ mod tachyon3d_load_test {
             .add_workgroup(ComputeTP, Strategy::WorkSteal, 4)
             .add_schedule(Update, Executor::MultiThreaded(MultiThreadedExecutor::new(ComputeTP)))
             //.add_schedule(Update, Executor::SingleThreaded(SingleThreadedExecutor))
-            .cache_inputs(Update)
             .add_systems(
                 Update,
                 (
-                    system_read_1,
-                    system_read_2,
-                    (system_write_1,
-                    system_write_2,)
+                    system_write_2,
+                    system_write_2
                 ),
             );
+        let dot = app.schedules.get_mut(Update).unwrap().edges_to_dot();
+        std::fs::write("graph.dot", dot).unwrap();
         let start = std::time::Instant::now();
         // Run schedule for 100 iterations under load
         for _ in 0..100 {

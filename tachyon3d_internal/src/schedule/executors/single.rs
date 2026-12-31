@@ -12,6 +12,7 @@ impl SingleThreadedExecutor {
         // but a basic one would start off with a queue
         let mut queue = vec![];
         // A system that panicked last time may have left a count half way
+        // Reset the dependency gates for all systems to 0
         for (_, entry) in schedule.systems.iter_mut() {
             *entry.dependency_gate.get_mut() = 0;
         }

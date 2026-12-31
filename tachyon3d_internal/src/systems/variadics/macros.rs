@@ -1,6 +1,6 @@
 use crate::systems::variadics::ScheduleBuilder;
 use crate::systems::entry::SendSyncNonNull;
-use crate::systems::variadics::{check_access, register_node, InnerAccess};
+use crate::systems::variadics::{check_access, register_node, Translation};
 use crate::systems::variadics::Sequence;
 use std::sync::atomic::AtomicU32;
 use tachyon3d_internal::systems::variadics::DestructureTuple;
@@ -79,23 +79,26 @@ macro_rules! destructure_seq {
 macro_rules! parse_tuple_current_rank {
     ($($y:ident),*) => {
         // Destructure recursively
-        impl<Fn: FnMut($($y,)*) + 'static + Send + Sync, $($y: InnerAccess),*> DestructureTuple<($($y),*), ScheduleBuilder<'_>, ()> for Fn {
+        impl<Fn: FnMut($($y,)*) + 'static + Send + Sync, $($y: Translation),*> DestructureTuple<($($y),*), ScheduleBuilder<'_>, ()> for Fn {
             // Conversion
             fn destructure(mut self, entry: &mut ScheduleBuilder) {
                 let name = std::any::type_name::<Fn>();
                 let mut access = vec![];
                 // These basically send the type
-                $(<$y as InnerAccess>::access(&mut access);)*
+                $(<$y as Translation>::access(&mut access);)*
+                // Need to figure out how this works, its neat, but i want to make sure performance isnt hindered
+                // Personally i think what i could do is modify the planner to put colliding access nodes in sequence
+                // rather than check and handle them in parallel, its a bit more complex but doable
+                // or maybe this already does that
                 check_access(&access, name);
+                // -----
                 let key = entry.schedule.systems.insert(
                     SystemEntry {
                         label: None,
                         name,
                         system: Box::new(move |pointers: &[SendSyncNonNull]| {
                             let mut arg = pointers.iter();
-                            // The executor passes one pointer per resource listed in `access`, and
-                            // never runs systems that clash at the same time
-                            self($(unsafe { <$y as InnerAccess>::fetch_data(&mut arg) }),*);
+                            self($(unsafe { <$y as Translation>::fetch_data(&mut arg) }),*);
                         }),
                         access,
                         args: Vec::new(),

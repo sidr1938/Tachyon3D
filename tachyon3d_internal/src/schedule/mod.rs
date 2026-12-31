@@ -32,8 +32,6 @@ pub struct Schedule {
     pub systems: DenseSlotMap<SystemKey, SystemEntry>,
     pub executor: Option<Executor>,
     pub dep_graph: DependencyGraph,
-    /// Set by `cache_pointers`: look resources up again only when they have changed
-    keep_args: bool,
     /// The resource version the arguments were looked up at
     args_from: Option<u64>,
     /// The graph in the form the multithreaded executor uses. Rebuilt when systems are added
@@ -49,7 +47,6 @@ impl Schedule {
                 edges: Default::default(),
                 root: None,
             },
-            keep_args: false,
             args_from: None,
             plan: None,
         }
@@ -76,12 +73,17 @@ impl Schedule {
         }
     }
     /// Point every system at its resources
+    // Reviewed - Good
     pub fn prepare(&mut self, resources: &mut ResourceHandler) {
-        if self.keep_args && self.args_from == Some(resources.version()) {
+        // Does a cache exist for this argument, and is it valid (version cached = current version)?
+        // If yes, all good and continue with the cache pointers
+        if self.args_from == Some(resources.version()) {
             return;
         }
         // One pointer per resource, shared by all the systems that use it
+        // Avoids relookups
         let mut found: FxHashMap<TypeId, SendSyncNonNull> = FxHashMap::default();
+        // Cached pointers are stored within the system
         for (_, entry) in self.systems.iter_mut() {
             entry.args.clear();
             for access in entry.access.iter().filter(|a| a.kind == AccessKind::Resource) {
@@ -91,14 +93,12 @@ impl Schedule {
                 entry.args.push(pointer);
             }
         }
+        // Stores the pointer and stores the version it got it from
         self.args_from = Some(resources.version());
     }
-    /// From now on, look resources up only when one has been added or replaced
-    pub fn cache_pointers(&mut self, _resources: &mut ResourceHandler) {
-        self.keep_args = true;
-        self.args_from = None;
-    }
-    pub fn add_systems<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &mut Self {
+    pub fn add_systems<'a, U>(&'a mut self, systems: impl DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &'a mut Self {
+        // args_from is which version the scheduler cached its pointers to resources from, on adding a new system we
+        // reset it to none so it fills that systems cache up (as well as all the others but its so cheap it doesnt matter too much)
         self.args_from = None;
         self.plan = None;
         let current_trigger_node = self.dep_graph.root;

@@ -8,6 +8,7 @@ use tachyon3d_internal::app::plugin::Installation;
 use tachyon3d_internal::systems::variadics::DestructureTuple;
 use crate::{Resource, ResourceHandler};
 pub use crate::app::plugin::{Plugin, RunAsOwned};
+use crate::app::plugin::AppPluginAccess;
 use crate::schedule::executors::Executor;
 use crate::schedule::{Schedule, ScheduleHandler};
 use crate::systems::variadics::{ScheduleBuilder};
@@ -38,7 +39,8 @@ impl AppT3D {
     // Not really a full 'ecs' system and not sure if i want to go with an integrated ecs
     // HRTB allows a local lifetime to be created for the borrow so its not tied to app itself
     pub fn add_systems<T: 'static, U>(&mut self, schedule: T, systems: impl for <'a> DestructureTuple<U, ScheduleBuilder<'a>, ()>) -> &mut Self {
-        let scheduler = self.schedules.internal.get_mut(&schedule.type_id()).expect("No schedular exists");
+        let scheduler = self.schedules.internal.get_mut(&schedule.type_id()).expect("No scheduler exists");
+        // adding a system means we need to invalidate the cache
         scheduler.add_systems(systems);
         self
     }
@@ -46,13 +48,14 @@ impl AppT3D {
         self.schedules.internal.insert(label.type_id(), Schedule::new(Some(executor)));
         self
     }
-    pub fn cache_inputs<T: 'static>(&mut self, label: T) -> &mut Self {
-        self.schedules.internal.get_mut(&label.type_id()).unwrap().cache_pointers(&mut self.resources);
-        self
-    }
+
     // External functionality just like how bevy does it
     pub fn add_plugins<P: Plugin>(&mut self, plugin: P) -> &mut Self {
-        plugin.build(self);
+        // We wrap it to restrict plugins from things they don't need
+        // Installations are not restricted and are given full access
+        plugin.build(&mut AppPluginAccess {
+            inner: self,
+        });
         self
     }
     pub fn install<I: Installation>(&mut self, installation: I) -> &mut Self {

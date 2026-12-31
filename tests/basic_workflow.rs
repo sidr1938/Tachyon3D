@@ -111,20 +111,19 @@ mod tests {
             .add_resource(Blah {
             value: 2,
             })
-            // .add_systems(BasicLoop,
-            //              (((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f)),
-            //              ((get_c,get_res,get_res,get_res).order(), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f)),
-            //              ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f).order()),
-            //              ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f))).order()
-            //)
-        //.add_systems(BasicLoop, get_c)
-        ;
+            .add_systems(BasicLoop,
+                         (((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f)),
+                         ((get_c,get_res,get_res,get_res).order(), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f)),
+                         ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f).order()),
+                         ((get_c,get_res,get_res,get_res), (get_res), (get_f, get_res, get_res, get_res, get_f, get_f))).order()
+            )
+        .add_systems(BasicLoop, get_c);
 
 
         let dot = app.schedules.get_mut(BasicLoop).unwrap().edges_to_dot();
         std::fs::write("graph.dot", dot).unwrap();
 
-        app.schedules.get_mut(BasicLoop).unwrap().cache_pointers(&mut app.resources);
+
         for _ in 0..3 {
             app.schedules.get_mut(BasicLoop).unwrap().run(&mut app.resources);
             //std::thread::sleep(std::time::Duration::from_millis(100));
@@ -133,6 +132,7 @@ mod tests {
         }
         app.full_shutdown();
 
+        // Kinda want to do &Res<Gummy> and &mut Res<Dummy>
         fn get_res(k: &Gummy, m: &mut Dummy) {
             std::thread::sleep(std::time::Duration::from_millis(10));
             //panic![];

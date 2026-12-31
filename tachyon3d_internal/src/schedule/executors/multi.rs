@@ -270,7 +270,7 @@ mod tests {
         for threaded in [false, true] {
             let mut app = app(3);
             if !threaded { app.add_schedule(Tick, Executor::SingleThreaded(crate::schedule::executors::single::SingleThreadedExecutor)); }
-            app.cache_inputs(Tick).add_systems(Tick, |c: &mut Counter| c.0 += 1);
+            app.add_systems(Tick, |c: &mut Counter| c.0 += 1);
             app.run(Tick).run(Tick);
             assert_eq!(app.resources.get::<Counter>().unwrap().0, 2);
             app.add_resource(Counter(100));

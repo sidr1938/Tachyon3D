@@ -13,6 +13,7 @@ use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 #[cfg(feature = "ecs")]
 use crate::ecs::{ECSPlugin};
 
+// Bundles the task into something more bearable to write again and again
 pub struct Task(pub Box<dyn FnOnce() + Send>);
 // T3D Default workgroup plugin
 pub enum RequestThreads {
@@ -26,9 +27,9 @@ pub enum Strategy {
     FiberWorkSteal,
     AsyncWorkSteal,
 }
-pub struct WorkgroupPlugin;
+pub struct WorkgroupsT3D;
 
-impl Installation for WorkgroupPlugin {
+impl Installation for WorkgroupsT3D {
     fn install_plugin(self, app: &mut AppT3D)
     where
         Self: Sized,
@@ -193,14 +194,17 @@ fn worker_logic(queue: Arc<Injector<Task>>, worker: Worker<Task>, stealers: Arc<
 
         let prev = tasks.fetch_sub(tasks_done, Ordering::AcqRel);
         if prev - tasks_done == 0 {
+            // Shutdown is queued, stop
             if shutdown.load(Ordering::Relaxed) {
                 statuses[id].store(2, Ordering::Relaxed);
                 break;
             }
+            // All tasks are done and no shutdown is queued
             statuses[id].store(0, Ordering::Relaxed);
             // if id == 0 {
             //
             // }
+            // Work is done, control is returned back to the main thread
             main_thread.unpark();
             thread::park();
         } else {

@@ -15,9 +15,11 @@ impl ResourceHandler {
     pub fn new() -> Self {
         Self {
             internal: Default::default(),
+            // This allows for recaching during runtime
             version: 0,
         }
     }
+    // Reviewed - Good
     pub fn insert<T: Any>(&mut self, resource: T) -> &mut Self {
         self.version += 1;
         self.internal.insert(TypeId::of::<T>(), Box::new(resource));

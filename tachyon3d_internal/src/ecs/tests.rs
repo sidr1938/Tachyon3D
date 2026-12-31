@@ -280,6 +280,7 @@ fn a_reused_entity_starts_with_nothing() {
 }
 
 #[test]
+// Human reviewed, again not sure why rust rover is marking it as invalid
 fn adding_keeps_what_was_there() {
     let mut w = World::new(1);
     let others = [w.spawn_with(A(10)), w.spawn_with((A(11), C(11)))];

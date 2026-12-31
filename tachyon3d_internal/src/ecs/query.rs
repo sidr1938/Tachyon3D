@@ -1,9 +1,9 @@
 //! Looking through every entity that has certain components.
-
+// Looks fun to code too, ill work on my own here
 use std::marker::PhantomData;
 use crate::ecs::{Archetype, Component, EntityKey, World};
 use crate::systems::entry::SendSyncNonNull;
-use crate::systems::variadics::{Access, AccessKind, InnerAccess, OwnershipType, check_access};
+use crate::systems::variadics::{Access, AccessKind, Translation, OwnershipType, check_access};
 
 /// What to fetch for each entity: `&C`, `&mut C`, an `Option` of either, `EntityKey`, or a tuple.
 ///
@@ -267,7 +267,7 @@ impl<'w, Q: QueryData, F: QueryFilter> Iterator for QueryIter<'w, Q, F> {
     }
 }
 
-impl<Q: QueryData, F: QueryFilter> InnerAccess for Query<'static, Q, F> {
+impl<Q: QueryData, F: QueryFilter> Translation for Query<'static, Q, F> {
     fn access(list: &mut Vec<Access>) {
         list.push(Access::new::<World>(AccessKind::Resource, OwnershipType::Part));
         Q::access(list);

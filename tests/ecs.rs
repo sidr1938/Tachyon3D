@@ -4,6 +4,7 @@ use tachyon3d::app::{AppT3D, Plugin};
 use tachyon3d::ecs::{Commands, ECSPlugin, EntityKey, Query, World};
 use tachyon3d::schedule::executors::{Executor, multi::MultiThreadedExecutor};
 use tachyon3d::systems::variadics::SystemMethods;
+use tachyon3d_internal::app::plugin::AppPluginAccess;
 
 /// More than one
 /// line of comment
@@ -19,8 +20,10 @@ struct Gravity(f64);
 
 struct Update;
 struct Physics;
+
+// Reviewed, will be working on expanding this physics plugin
 impl Plugin for Physics {
-    fn build(self, app: &mut AppT3D) {
+    fn build(self, app: &mut AppPluginAccess) {
         app.add_resource(Gravity(-10.0)).add_systems(Update, (fall, land).order());
     }
 }
@@ -43,6 +46,7 @@ fn land(bodies: Query<(EntityKey, &Position)>, commands: Commands) {
 }
 
 #[test]
+// Human Reviewed - Good, rust rover shouldn't be marking the assert_eq as invalid, that is correct
 fn a_ball_falls_and_lands() {
     let mut app = AppT3D::new();
     app.install(ECSPlugin)
@@ -51,6 +55,7 @@ fn a_ball_falls_and_lands() {
     let world = app.resources.get_mut::<World>().unwrap();
     let ball = world.spawn_with((Position { x: 0.0, y: 5.0 }, Speed { x: 1.0, y: 0.0 }, Mood::Calm));
     let mut steps = 0;
+//
     while app.resources.get::<World>().unwrap().has::<Speed>(ball) {
         app.run(Update);
         steps += 1;

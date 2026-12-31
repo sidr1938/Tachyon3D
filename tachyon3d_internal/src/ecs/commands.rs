@@ -3,9 +3,10 @@
 //! Spawning and despawning move components about, which can't be done while a query is looking at
 //! them. A system asks for `Commands` and says what it wants. It happens when the schedule ends.
 
+// Gonna work on hadnwriting this, looks solid though
 use crate::ecs::{Bundle, Component, EntityKey, World};
 use crate::systems::entry::SendSyncNonNull;
-use crate::systems::variadics::{Access, AccessKind, InnerAccess, OwnershipType};
+use crate::systems::variadics::{Access, AccessKind, Translation, OwnershipType};
 
 pub(super) type Command = Box<dyn FnOnce(&mut World) + Send>;
 
@@ -37,7 +38,7 @@ impl<'w> Commands<'w> {
     }
 }
 
-impl InnerAccess for Commands<'static> {
+impl Translation for Commands<'static> {
     fn access(list: &mut Vec<Access>) {
         list.push(Access::new::<World>(AccessKind::Resource, OwnershipType::Part));
     }

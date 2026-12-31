@@ -14,6 +14,7 @@ pub mod systems;
 pub mod workgroups;
 #[cfg(feature = "ecs")]
 pub mod ecs;
+pub mod event_queue;
 // Notes //
 
 /*
@@ -49,6 +50,7 @@ Removals:
 Async queues needed
 Dynamic adding and removing of schedule at runtime
 Dynamic adding and removing of plugins at runtime
+Event Queue plugin
  */
 
 // Optimizations to implenent

@@ -80,6 +80,7 @@ impl<'a, A, B: DestructureTuple<A, ScheduleBuilder<'a>, ()>> SystemMethods<A> fo
 pub enum OwnershipType {
     Ref,
     Mut,
+    // This is new, gonna take a look at this
     /// Uses some of what is inside, and lists which parts separately. This is how several queries
     /// share the `World`
     Part,
@@ -122,7 +123,7 @@ pub(crate) fn check_access(access: &[Access], name: &str) {
 }
 
 // What a system may have as an argument
-pub trait InnerAccess {
+pub trait Translation {
     /// Add everything this argument touches
     fn access(list: &mut Vec<Access>);
     /// Take one pointer for each `AccessKind::Resource` listed above, in the same order
@@ -133,7 +134,7 @@ pub trait InnerAccess {
 }
 
 // Runtime function
-impl<T: Any + Unwrap + 'static> InnerAccess for &T {
+impl<T: Any + Unwrap + 'static> Translation for &T {
     fn access(list: &mut Vec<Access>) {
         list.push(Access::new::<T::INNER>(AccessKind::Resource, OwnershipType::Ref));
     }
@@ -145,7 +146,7 @@ impl<T: Any + Unwrap + 'static> InnerAccess for &T {
 }
 
 // Runtime function
-impl<T: Any + Unwrap + 'static> InnerAccess for &mut T {
+impl<T: Any + Unwrap + 'static> Translation for &mut T {
     fn access(list: &mut Vec<Access>) {
         list.push(Access::new::<T::INNER>(AccessKind::Resource, OwnershipType::Mut));
     }
@@ -155,3 +156,4 @@ impl<T: Any + Unwrap + 'static> InnerAccess for &mut T {
         unsafe { pointers.next().expect("Missing argument").non_null.cast::<T>().as_mut() }
     }
 }
+
